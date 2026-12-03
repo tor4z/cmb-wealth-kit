@@ -26,8 +26,8 @@
 ## 目录结构
 
 ```
-├── cmb_wealth.py        # 核心库:SM4 签名 + 招行接口客户端 + CLI
-├── cmb_mcp_server.py    # MCP 服务器(stdio),供其他 AI 调用
+├── cmb_wealth.py        # 核心库:理财(SM4 签名)+ 基金两个频道的客户端 + CLI
+├── cmb_mcp_server.py    # MCP 服务器(stdio,10 个工具),供其他 AI 调用
 ├── test_mcp_client.py   # 用官方 mcp SDK 验证服务器协议兼容性(可选)
 ├── dsh-bundle/          # DeepSeek Harness 接入用配置型 bundle(模板)
 ├── LICENSE              # MIT
@@ -39,6 +39,7 @@
 ## 一、命令行用法
 
 ```bash
+# 理财频道
 python3 cmb_wealth.py list                        # 在售产品列表(第一页)
 python3 cmb_wealth.py list --page 2 --size 30     # 翻页
 python3 cmb_wealth.py list --type 02              # 公司理财产品
@@ -50,6 +51,12 @@ python3 cmb_wealth.py perf 98045 --channel corporate  # nav 的别名
 python3 cmb_wealth.py series                       # 产品系列
 python3 cmb_wealth.py companies                    # 发行/代销机构
 python3 cmb_wealth.py list --json                  # 任意命令加 --json 输出原始 JSON
+
+# 基金频道(公募基金/ETF)
+python3 cmb_wealth.py fund all 510330              # 华夏沪深300ETF 汇总(信息+净值+持仓+分红)
+python3 cmb_wealth.py fund nav 000051 --size 20    # 基金净值走势
+python3 cmb_wealth.py fund holdings 510330         # 资产配置+前十大持仓(默认最近季度末)
+python3 cmb_wealth.py fund dividends 510330        # 分红拆分记录
 ```
 
 ## 业绩与收益查询(`nav` / `perf`)
