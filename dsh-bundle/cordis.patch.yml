@@ -1,0 +1,14 @@
+# DeepSeek Harness 接入配置模板
+# 注意:安装前请把下面两处 <ABSOLUTE_PATH_TO_REPO> 替换为本仓库在你机器上的绝对路径,
+# 例如 /Users/you/code/cmb-wealth-kit
+- insert:
+    - id: cmb-wealth-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: cmb-wealth
+        transport: stdio
+        command: python3
+        args:
+          - <ABSOLUTE_PATH_TO_REPO>/cmb_mcp_server.py
+        cwd: <ABSOLUTE_PATH_TO_REPO>
+        failOnStartupError: true

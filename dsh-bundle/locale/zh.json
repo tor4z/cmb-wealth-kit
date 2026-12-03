@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "招行理财产品查询 MCP",
+    "description": "连接本地 MCP 服务器,查询招商银行理财产品公开披露数据:产品列表与关键词搜索、产品详情、净值、系列、发行/代销机构、信息披露文档。智能体可调用 cmb_product_list、cmb_product_detail、cmb_product_nav、cmb_product_series、cmb_companies、cmb_product_documents 六个工具。数据来自招商银行官网公开披露信息,仅供个人参考,不构成投资建议。"
+  }
+}

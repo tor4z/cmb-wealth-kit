@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "CMB Wealth Products MCP",
+    "description": "Connects a local MCP server that queries China Merchants Bank wealth-management products (public disclosure data): product lists and keyword search, details, NAVs, series, issuers, and disclosure documents. The agent calls tools cmb_product_list, cmb_product_detail, cmb_product_nav, cmb_product_series, cmb_companies, and cmb_product_documents. Data is public on the CMB website, for personal reference only."
+  }
+}

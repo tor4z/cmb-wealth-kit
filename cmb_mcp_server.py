@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+招商银行理财产品查询 MCP 服务器(零第三方依赖)
+
+实现 Model Context Protocol(MCP)stdio 传输,供 Claude Desktop / Cursor /
+DeepSeek Harness 等 AI 客户端直接调用招行理财产品公开数据接口。
+
+本文件仅依赖 Python 标准库(JSON-RPC 2.0 over stdio),业务逻辑复用同目录的
+cmb_wealth.py。启动方式(由 AI 客户端自动执行):
+
+    python3 cmb_mcp_server.py
+
+测试方式(手动):
+
+    printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}\n' | python3 cmb_mcp_server.py
+
+暴露的工具(tools):
+    cmb_product_list       产品列表/关键词搜索(分页,支持个人/公司理财)
+    cmb_product_detail     按产品代码查询详情
+    cmb_product_nav        按产品代码查询净值
+    cmb_product_series     产品系列列表
+    cmb_companies          发行/代销机构列表
+    cmb_product_documents  产品信息披露文档(说明书等,含 PDF 链接)
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from cmb_wealth import CmbWealthClient, CmbApiError  # noqa: E402
+
+SERVER_NAME = "cmb-wealth"
+SERVER_VERSION = "1.0.0"
+KNOWN_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
+
+_DISCLAIMER = "数据为招商银行官网公开披露信息,仅供个人参考,不构成投资建议。"
+
+TOOLS = [
+    {
+        "name": "cmb_product_list",
+        "description": (
+            "查询招商银行在售/存续理财产品列表,支持关键词搜索与分页。"
+            "返回产品代码、简称、风险等级、期限、投资性质、管理人等信息。"
+            f"{_DISCLAIMER}"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "keyword": {
+                    "type": "string",
+                    "description": "可选关键词,按产品名称/简称模糊搜索;留空返回全部在售产品",
+                },
+                "prd_type": {
+                    "type": "string",
+                    "enum": ["01", "02"],
+                    "default": "01",
+                    "description": "产品类型:01=个人理财产品(默认),02=公司理财产品",
+                },
+                "page": {"type": "integer", "minimum": 1, "default": 1, "description": "页码,从 1 开始"},
+                "page_size": {"type": "integer", "minimum": 1, "maximum": 50, "default": 15, "description": "每页条数,最大 50"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cmb_product_detail",
+        "description": (
+            "按产品代码查询理财产品详情:全称、系列、风险等级、期限、业绩比较基准、"
+            "募集起止日期、到期日、起购金额、登记编码等。"
+            f"{_DISCLAIMER}"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "产品代码,如 103198、620091X"},
+            },
+            "required": ["code"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cmb_product_nav",
+        "description": (
+            "按产品代码查询理财产品历史净值(分页)。注意:部分封闭式/私募产品无公开净值,"
+            "此时返回空列表。"
+            f"{_DISCLAIMER}"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "产品代码"},
+                "page": {"type": "integer", "minimum": 1, "default": 1, "description": "页码"},
+                "page_size": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10, "description": "每页条数"},
+            },
+            "required": ["code"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cmb_product_series",
+        "description": (
+            "查询理财产品系列列表(如招睿系列、聚益生金、安盈象等),可用于按系列浏览产品。"
+            f"{_DISCLAIMER}"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "main_type": {
+                    "type": "string",
+                    "enum": ["01", "02"],
+                    "default": "01",
+                    "description": "01=个人理财系列(默认),02=公司理财系列",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cmb_companies",
+        "description": (
+            "查询理财产品发行/代销机构列表(招商银行自营及招银理财、兴银理财等理财子公司)。"
+            f"{_DISCLAIMER}"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "com_type": {
+                    "type": "string",
+                    "enum": ["01", "02"],
+                    "default": "01",
+                    "description": "01=个人理财产品机构(默认),02=公司理财产品机构",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cmb_product_documents",
+        "description": (
+            "按产品代码查询信息披露文档(如产品说明书),返回文档标题与 PDF 下载链接。"
+            f"{_DISCLAIMER}"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "产品代码"},
+                "info_type": {
+                    "type": "string",
+                    "enum": ["A", "B", "C", "D"],
+                    "default": "A",
+                    "description": "文档类型:A=产品说明书(默认),其余类型见官网",
+                },
+            },
+            "required": ["code"],
+            "additionalProperties": False,
+        },
+    },
+]
+
+
+def _list_fields(p):
+    """从产品原始字段中提取对 AI 有用的子集,减少输出体积。"""
+    return {
+        "prdCode": p.get("prdCode"),
+        "prdBrief": p.get("prdBrief"),
+        "risk": p.get("risk"),
+        "term": p.get("term"),
+        "style": p.get("style"),
+        "currency": p.get("currency"),
+        "initMoney": p.get("initMoney"),
+        "status": p.get("status"),
+        "beginDate": p.get("beginDate"),
+        "endDate": p.get("endDate"),
+        "comNam": p.get("comNam"),
+        "rateDes": p.get("rateDes"),
+        "regCode": p.get("regCode"),
+    }
+
+
+def _channel_for(type_code):
+    """产品类型映射到招行频道:01=个人理财,02=公司理财。"""
+    return "corporate" if str(type_code) == "02" else "personal"
+
+
+def call_tool(name, arguments):
+    args = arguments or {}
+
+    if name == "cmb_product_list":
+        prd_type = args.get("prd_type") or "01"
+        client = CmbWealthClient(channel=_channel_for(prd_type))
+        r = client.list_products(
+            keyword=args.get("keyword") or "",
+            prd_type=prd_type,
+            page=int(args.get("page") or 1),
+            size=min(int(args.get("page_size") or 15), 50),
+        )
+        return {
+            "total": r["total"],
+            "page": int(args.get("page") or 1),
+            "items": [_list_fields(p) for p in r["items"]],
+        }
+
+    if name == "cmb_product_detail":
+        client = CmbWealthClient(channel="personal")
+        d = client.product_detail(args["code"])
+        if not d:
+            raise CmbApiError("未查询到该产品,请确认产品代码")
+        return d
+
+    if name == "cmb_product_nav":
+        client = CmbWealthClient(channel="personal")
+        body = client.product_nav(
+            args["code"],
+            page=int(args.get("page") or 1),
+            size=min(int(args.get("page_size") or 10), 50),
+        )
+        return {"totalRecord": body.get("totalRecord"), "data": body.get("data") or []}
+
+    if name == "cmb_product_series":
+        main_type = args.get("main_type") or "01"
+        client = CmbWealthClient(channel=_channel_for(main_type))
+        return [
+            {"typeCode": s.get("typeCode"), "typeName": s.get("typeName")}
+            for s in client.series(main_type=main_type)
+        ]
+
+    if name == "cmb_companies":
+        com_type = args.get("com_type") or "01"
+        client = CmbWealthClient(channel=_channel_for(com_type))
+        return [
+            {"comCod": c.get("comCod"), "comNam": c.get("comNam")}
+            for c in client.companies(com_type=com_type)
+        ]
+
+    if name == "cmb_product_documents":
+        client = CmbWealthClient(channel="personal")
+        d = client.product_documents(args["code"], info_type=args.get("info_type") or "A")
+        if not d:
+            raise CmbApiError("未查询到该产品的披露文档")
+        return d
+
+    raise CmbApiError(f"未知工具: {name}")
+
+
+def _tool_result(name, arguments):
+    try:
+        data = call_tool(name, arguments)
+        text = json.dumps({"ok": True, "data": data}, ensure_ascii=False, separators=(",", ":"))
+        return {"content": [{"type": "text", "text": text}], "isError": False}
+    except CmbApiError as e:
+        text = json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
+        return {"content": [{"type": "text", "text": text}], "isError": True}
+    except Exception as e:  # noqa: BLE001
+        text = json.dumps({"ok": False, "error": f"服务器内部错误: {e}"}, ensure_ascii=False)
+        return {"content": [{"type": "text", "text": text}], "isError": True}
+
+
+def handle_request(msg):
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    def ok(result):
+        return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+    def err(code, message):
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+    if method == "initialize":
+        requested = params.get("protocolVersion", "2024-11-05")
+        version = requested if requested in KNOWN_PROTOCOL_VERSIONS else KNOWN_PROTOCOL_VERSIONS[0]
+        return ok({
+            "protocolVersion": version,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+            "instructions": f"招商银行理财产品查询工具。{_DISCLAIMER}",
+        })
+    if method == "ping":
+        return ok({})
+    if method == "tools/list":
+        return ok({"tools": TOOLS})
+    if method == "tools/call":
+        return ok(_tool_result(params.get("name"), params.get("arguments")))
+    if method in ("resources/list", "resourceTemplates/list"):
+        return ok({"resources": []}) if method == "resources/list" else ok({"resourceTemplates": []})
+    if method == "prompts/list":
+        return ok({"prompts": []})
+    return err(-32601, f"Method not found: {method}")
+
+
+def serve_stdio():
+    """stdio 传输:每行一条 JSON-RPC 消息;请求有 id 才需要响应。"""
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("id") is None and "method" in msg:
+            continue  # 通知(如 notifications/initialized),无需响应
+        response = handle_request(msg)
+        sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    serve_stdio()
