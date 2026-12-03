@@ -218,18 +218,86 @@ class CmbWealthClient:
         ).get("body") or {})
 
     def product_nav(self, code, page=1, size=10, channel=None):
-        """产品净值(分页)。"""
-        return (self._request(
+        """产品业绩与收益数据(统一入口,自动区分代销/自营产品)。
+
+        代销产品(isSA=1):每日单位/累计净值、七日年化、万份收益、近1月/3月/6月/1年收益率;
+        自营产品:期次收益表(业绩比较基准/实际收益率)与客户收益率历史。
+        返回 {"kind": "sa"|"proprietary", "total": n, "items": [...], "investRates": [...]}
+        """
+        d = self.product_detail(code, channel=channel)
+        if not d:
+            raise CmbApiError(f"未查询到产品 {code}")
+
+        if str(d.get("isSA")) == "1":
+            body = (self._request(
+                "/api/ProductValue/getSAValueByPage",
+                {"saaCod": d.get("saaCod") or "", "funCod": d.get("funCod") or code,
+                 "pageIndex": page, "pageSize": size},
+                channel=channel,
+            ).get("body") or {})
+            items = [
+                {
+                    "date": r.get("znavDat"),          # 净值日期
+                    "unitNav": r.get("znavVal"),        # 单位净值
+                    "accNav": r.get("znavCtl"),         # 累计净值
+                    "yield7d": r.get("znavPct"),        # 七日年化(%)
+                    "yieldPer10k": r.get("znavChg"),    # 万份收益
+                    "ret1m": r.get("zprf1mn"),          # 近1月收益率(%)
+                    "ret3m": r.get("zprf3mn"),          # 近3月
+                    "ret6m": r.get("zprf6mn"),          # 近6月
+                    "ret1y": r.get("zprf1ye"),          # 近1年
+                    "sinceInception": r.get("zprfEst"), # 成立以来
+                    "ret3y": r.get("zprf3ye"),          # 近3年
+                    "retThisYear": r.get("zprfTye"),    # 今年以来
+                    "name": r.get("zripSnm"),
+                }
+                for r in (body.get("data") or [])
+            ]
+            return {
+                "kind": "sa",
+                "prdCode": code,
+                "total": body.get("totalRecord"),
+                "items": items,
+                "investRates": [],
+            }
+
+        # 自营产品
+        tc = d.get("typeCode") or ""
+        value_body = (self._request(
             "/api/ProductValue/getProductValueByPage",
-            {"data": {"prdCode": code, "pageNo": str(page), "pageSize": str(size)}},
+            {"prdCode": code, "typeCode": tc, "pageIndex": page, "pageSize": size},
             channel=channel,
         ).get("body") or {})
-
-    def product_nav_series(self, code, channel=None):
-        """产品净值序列(一次性返回,较老产品可用)。"""
-        return self._request(
-            f"/api/ProductValue/getProdValueSeries?prdCode={code}", {}, channel=channel
-        ).get("body")
+        items = [
+            {
+                "startDate": r.get("valueDate"),        # 起息日
+                "expDate": r.get("expDate"),            # 到期日
+                "benchmark": r.get("zprfBas"),          # 业绩比较基准(%)
+                "realRate": r.get("zprfRea"),           # 实际收益率(%)
+            }
+            for r in (value_body.get("data") or [])
+        ]
+        inv_body = (self._request(
+            "/api/ProductValue/getProductInvestRateByPage",
+            {"prdCode": code, "pageIndex": page, "pageSize": size},
+            channel=channel,
+        ).get("body") or {})
+        invest_rates = [
+            {
+                "date": r.get("valueDate"),             # 收益率日期
+                "clientRate": r.get("clientRate"),      # 客户收益率(%)
+                "updateTime": r.get("updateTime"),
+            }
+            for r in (inv_body.get("data") or [])
+        ]
+        return {
+            "kind": "proprietary",
+            "prdCode": code,
+            "rateType": value_body.get("rateType"),
+            "total": value_body.get("totalRecord"),
+            "items": items,
+            "investRates": invest_rates,
+        }
 
     def series(self, main_type="01", channel=None):
         """产品系列列表。main_type: 01=个人, 02=公司。"""
@@ -365,13 +433,38 @@ def cmd_detail(args, client):
 
 
 def cmd_nav(args, client):
-    body = client.product_nav(args.code, page=args.page, size=args.size, channel=args.channel)
-    if args.json or not body.get("data"):
-        print(json.dumps(body, ensure_ascii=False, indent=2))
+    r = client.product_nav(args.code, page=args.page, size=args.size, channel=args.channel)
+    if args.json:
+        print(json.dumps(r, ensure_ascii=False, indent=2))
         return
-    print(f"{args.code} 净值记录 {body.get('totalRecord', 0)} 条:")
-    for row in body["data"]:
-        print(json.dumps(row, ensure_ascii=False))
+    if r["kind"] == "sa":
+        print(f"{args.code} 净值/收益走势记录 {r['total']} 条(第 {args.page} 页):")
+        _print_table(
+            ["净值日期", "单位净值", "累计净值", "七日年化%", "万份收益", "近1月%", "近1年%"],
+            [
+                (i.get("date"), i.get("unitNav"), i.get("accNav"),
+                 i.get("yield7d"), i.get("yieldPer10k"), i.get("ret1m"), i.get("ret1y"))
+                for i in r["items"]
+            ],
+        )
+        if r["items"]:
+            latest = r["items"][0]
+            print("最新: 净值日期 %s | 单位净值 %s | 累计净值 %s | 七日年化 %s%% | 万份收益 %s" % (
+                latest.get("date"), latest.get("unitNav"), latest.get("accNav"),
+                latest.get("yield7d"), latest.get("yieldPer10k")))
+    else:
+        print(f"{args.code} 期次收益记录 {r['total']} 条(类型 {r.get('rateType')})(第 {args.page} 页):")
+        _print_table(
+            ["起息日", "到期日", "业绩比较基准%", "实际收益率%"],
+            [
+                (i.get("startDate"), i.get("expDate"), i.get("benchmark"), i.get("realRate"))
+                for i in r["items"]
+            ],
+        )
+        if r["investRates"]:
+            print(f"客户收益率历史(最近 {len(r['investRates'])} 条):")
+            for i in r["investRates"][:5]:
+                print("  %s: %s%% (更新 %s)" % (i.get("date"), i.get("clientRate"), i.get("updateTime")))
 
 
 def cmd_series(args, client):
@@ -439,7 +532,14 @@ def main(argv=None):
     p.add_argument("code")
     p.set_defaults(func=cmd_detail)
 
-    p = sub.add_parser("nav", help="产品净值")
+    p = sub.add_parser("nav", help="产品净值/业绩与收益(走势)")
+    add_common(p)
+    p.add_argument("code")
+    p.add_argument("--page", type=int, default=1)
+    p.add_argument("--size", type=int, default=10)
+    p.set_defaults(func=cmd_nav)
+
+    p = sub.add_parser("perf", help="产品业绩与收益(净值/收益率走势,nav 的别名)")
     add_common(p)
     p.add_argument("code")
     p.add_argument("--page", type=int, default=1)

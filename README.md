@@ -37,13 +37,29 @@ python3 cmb_wealth.py list --page 2 --size 30     # 翻页
 python3 cmb_wealth.py list --type 02              # 公司理财产品
 python3 cmb_wealth.py search 招睿                  # 关键词搜索
 python3 cmb_wealth.py detail 103198                # 产品详情
-python3 cmb_wealth.py nav 620091X                  # 净值(部分产品无公开净值,返回空属正常)
+python3 cmb_wealth.py nav 620091X                  # 业绩与收益(自营:期次收益+客户收益率历史)
+python3 cmb_wealth.py nav MS030121                 # 业绩与收益(代销:每日净值/七日年化走势)
+python3 cmb_wealth.py perf 98045 --channel corporate  # nav 的别名
 python3 cmb_wealth.py series                       # 产品系列
 python3 cmb_wealth.py companies                    # 发行/代销机构
 python3 cmb_wealth.py list --json                  # 任意命令加 --json 输出原始 JSON
 ```
 
-作为库导入:
+## 业绩与收益查询(`nav` / `perf`)
+
+接口会自动区分两类产品,返回对应数据:
+
+| 产品类型 | 数据内容 | 示例代码 |
+|---|---|---|
+| 代销理财子公司产品(净值型) | 每日单位/累计净值、七日年化、万份收益、近1月/3月/6月/1年收益率(完整走势) | `MS030121` 天天增利、`6938A` 天添金 |
+| 招商银行自营产品(期次收益型) | 各期次的起息日/到期日/业绩比较基准/实际收益率,以及客户收益率历史 | `620091X` 聚益生金、`98045` 聚益生金公司款 |
+
+说明:
+
+- 部分封闭式/私募产品无公开数据,返回空列表属正常
+- 朝朝宝等现金管理类产品不在理财频道产品库中,本工具暂不覆盖
+
+## 作为库导入:
 
 ```python
 from cmb_wealth import CmbWealthClient
@@ -61,7 +77,7 @@ d = c.product_detail("103198")
 |---|---|---|
 | `cmb_product_list` | 产品列表/关键词搜索(分页) | keyword, prd_type(01个人/02公司), page, page_size |
 | `cmb_product_detail` | 按代码查详情 | code(如 103198、620091X) |
-| `cmb_product_nav` | 按代码查净值 | code, page, page_size |
+| `cmb_product_nav` | 业绩与收益(净值/收益率走势,自动区分代销与自营产品) | code, page, page_size |
 | `cmb_product_series` | 产品系列列表 | main_type(01/02) |
 | `cmb_companies` | 发行/代销机构 | com_type(01/02) |
 | `cmb_product_documents` | 信息披露文档(说明书等) | code, info_type(A=说明书) |

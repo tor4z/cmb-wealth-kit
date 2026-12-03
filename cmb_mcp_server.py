@@ -84,14 +84,16 @@ TOOLS = [
     {
         "name": "cmb_product_nav",
         "description": (
-            "按产品代码查询理财产品历史净值(分页)。注意:部分封闭式/私募产品无公开净值,"
-            "此时返回空列表。"
+            "按产品代码查询理财产品的业绩与收益信息(含走势),分页返回。自动区分两类产品:\n"
+            "1) 代销理财子公司产品:每日单位/累计净值、七日年化、万份收益、近1月/3月/6月/1年收益率;\n"
+            "2) 招商银行自营产品:各期次的业绩比较基准与实际收益率,以及客户收益率历史。\n"
+            "部分封闭式/私募产品无公开数据,此时 items 为空列表。"
             f"{_DISCLAIMER}"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "code": {"type": "string", "description": "产品代码"},
+                "code": {"type": "string", "description": "产品代码,如 620091X(自营)、MS030121(代销)"},
                 "page": {"type": "integer", "minimum": 1, "default": 1, "description": "页码"},
                 "page_size": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10, "description": "每页条数"},
             },
@@ -212,12 +214,11 @@ def call_tool(name, arguments):
 
     if name == "cmb_product_nav":
         client = CmbWealthClient(channel="personal")
-        body = client.product_nav(
+        return client.product_nav(
             args["code"],
             page=int(args.get("page") or 1),
             size=min(int(args.get("page_size") or 10), 50),
         )
-        return {"totalRecord": body.get("totalRecord"), "data": body.get("data") or []}
 
     if name == "cmb_product_series":
         main_type = args.get("main_type") or "01"
