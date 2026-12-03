@@ -15,6 +15,7 @@
     python3 cmb_wealth.py series                   # 产品系列
     python3 cmb_wealth.py companies                # 发行/代销机构
     python3 cmb_wealth.py list --json              # JSON 原始输出
+    python3 cmb_wealth.py fund list --keyword 白酒  # 全量基金列表(过滤/分页)
     python3 cmb_wealth.py fund search 沪深300       # 基金关键词搜索(名称→代码)
     python3 cmb_wealth.py fund all 510330          # 基金频道:华夏沪深300ETF 汇总
     python3 cmb_wealth.py fund nav 000051          # 基金净值走势
@@ -329,6 +330,50 @@ class CmbWealthClient:
 # ---------------------------------------------------------------------------
 
 FUND_BASE_URL = "https://fund.cmbchina.com"
+_FUND_LIST_URL = "https://fund.eastmoney.com/js/fundcode_search.js"
+_fund_list_cache = {"ts": 0.0, "rows": None}
+
+
+def _load_fund_list():
+    """加载天天基金全量基金列表(带内存/磁盘缓存,磁盘缓存 24 小时)。"""
+    import os
+    import tempfile
+    import re as _re
+
+    now = time.time()
+    if _fund_list_cache["rows"] is not None and now - _fund_list_cache["ts"] < 3600:
+        return _fund_list_cache["rows"]
+
+    cache_file = os.path.join(tempfile.gettempdir(), "cmb-wealth-kit-fundcode.js")
+    if os.path.exists(cache_file) and now - os.path.getmtime(cache_file) < 24 * 3600:
+        try:
+            raw = open(cache_file, encoding="utf-8-sig").read()
+            m = _re.search(r"\[\[.*\]\]", raw, _re.S)
+            if m:
+                rows = json.loads(m.group(0))
+                _fund_list_cache.update(ts=now, rows=rows)
+                return rows
+        except Exception:
+            pass
+
+    req = urllib.request.Request(_FUND_LIST_URL, headers={
+        "User-Agent": USER_AGENT,
+        "Referer": "https://fund.eastmoney.com/",
+    })
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        raw = resp.read().decode("utf-8-sig")
+    m = _re.search(r"\[\[.*\]\]", raw, _re.S)
+    if not m:
+        raise CmbApiError("基金列表数据解析失败")
+    rows = json.loads(m.group(0))
+    _fund_list_cache.update(ts=now, rows=rows)
+    try:
+        os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+        with open(cache_file, "w", encoding="utf-8") as fh:
+            fh.write(raw)
+    except Exception:
+        pass
+    return rows
 
 
 def _latest_quarter_end(today=None):
@@ -387,6 +432,31 @@ class CmbFundClient:
                 f"基金接口返回错误: {result.get('returnCode')} {result.get('errorMsg') or ''}".strip()
             )
         return result
+
+    def fund_list(self, keyword=None, page=1, size=20):
+        """全量基金列表(约 3 万只,含场内/场外),支持按名称/代码/拼音过滤与分页。
+
+        数据来自天天基金公开列表文件(https://fund.eastmoney.com/js/fundcode_search.js),
+        结果仅用于浏览与"名称→代码"映射,详情数据仍以招商银行基金频道为准。
+        """
+        import os
+        import tempfile
+        import re as _re
+
+        rows = _load_fund_list()
+        if keyword:
+            kw = keyword.lower()
+            rows = [r for r in rows if (
+                kw in r[0].lower() or kw in r[1].lower()
+                or kw in r[2].lower() or kw in r[4].lower()
+            )]
+        total = len(rows)
+        start = (page - 1) * size
+        items = [
+            {"code": r[0], "name": r[2], "pinyin": r[1], "fundType": r[3]}
+            for r in rows[start:start + size]
+        ]
+        return {"total": total, "page": page, "items": items}
 
     def search(self, keyword, limit=20):
         """按关键词搜索基金(名称/代码/拼音缩写)。
@@ -676,6 +746,25 @@ def _fund_client():
     return CmbFundClient()
 
 
+def cmd_fund_list(args, client=None):
+    c = _fund_client()
+    r = c.fund_list(keyword=args.keyword, page=args.page, size=args.size)
+    if args.json:
+        print(json.dumps(r, ensure_ascii=False, indent=2))
+        return
+    title = f"基金列表(共 {r['total']} 只,第 {args.page} 页)"
+    if args.keyword:
+        title = f"基金列表 过滤「{args.keyword}」(共 {r['total']} 只,第 {args.page} 页)"
+    print(title)
+    _print_table(
+        ["基金代码", "基金名称", "类型", "拼音缩写"],
+        [
+            (i.get("code"), i.get("name"), i.get("fundType"), i.get("pinyin"))
+            for i in r["items"]
+        ],
+    )
+
+
 def cmd_fund_search(args, client=None):
     c = _fund_client()
     items = c.search(args.keyword, limit=args.limit)
@@ -864,6 +953,13 @@ def main(argv=None):
     def add_fund(p2):
         p2.add_argument("code", help="基金代码,如 510330(华夏沪深300ETF)、000051(联接A)")
         p2.add_argument("--json", action="store_true", help="输出原始 JSON")
+
+    p2 = fsub.add_parser("list", help="全量基金列表(可按名称/代码/拼音过滤,分页)")
+    p2.add_argument("--keyword", help="过滤关键词(名称/代码/拼音子串)")
+    p2.add_argument("--page", type=int, default=1)
+    p2.add_argument("--size", type=int, default=20)
+    p2.add_argument("--json", action="store_true")
+    p2.set_defaults(func=cmd_fund_list)
 
     p2 = fsub.add_parser("search", help="按关键词搜索基金(名称/代码/拼音)")
     p2.add_argument("keyword")

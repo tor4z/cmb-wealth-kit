@@ -53,6 +53,7 @@ python3 cmb_wealth.py companies                    # 发行/代销机构
 python3 cmb_wealth.py list --json                  # 任意命令加 --json 输出原始 JSON
 
 # 基金频道(公募基金/ETF)
+python3 cmb_wealth.py fund list --keyword 白酒    # 全量基金列表(约3万只)
 python3 cmb_wealth.py fund search 沪深300         # 关键词搜索基金(名称→代码)
 python3 cmb_wealth.py fund all 510330              # 华夏沪深300ETF 汇总(信息+净值+持仓+分红)
 python3 cmb_wealth.py fund nav 000051 --size 20    # 基金净值走势
@@ -80,6 +81,7 @@ python3 cmb_wealth.py fund dividends 510330        # 分红拆分记录
 如华夏沪深300ETF(510330)及其联接基金(000051):
 
 ```bash
+python3 cmb_wealth.py fund list --keyword 白酒  # 全量基金列表(约3万只,可过滤/分页)
 python3 cmb_wealth.py fund search 沪深300     # 按名称/代码/拼音搜索基金
 python3 cmb_wealth.py fund all 510330          # 一键汇总:信息+最新净值+持仓+分红
 python3 cmb_wealth.py fund info 510330         # 基金基本信息
@@ -115,6 +117,7 @@ d = c.product_detail("103198")
 | `cmb_product_series` | 产品系列列表 | main_type(01/02) |
 | `cmb_companies` | 发行/代销机构 | com_type(01/02) |
 | `cmb_product_documents` | 信息披露文档(说明书等) | code, info_type(A=说明书) |
+| `cmb_fund_list` | 全量基金列表(过滤/分页) | keyword, page, page_size |
 | `cmb_fund_search` | 基金关键词搜索(名称→代码) | keyword, limit |
 | `cmb_fund_info` | 基金基本信息(公募/ETF) | fund_code(如 510330) |
 | `cmb_fund_nav` | 基金净值走势 | fund_code, page, page_size |

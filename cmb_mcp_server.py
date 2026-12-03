@@ -24,6 +24,7 @@ cmb_wealth.py。启动方式(由 AI 客户端自动执行):
     cmb_companies          发行/代销机构列表
     cmb_product_documents  产品信息披露文档(说明书等,含 PDF 链接)
     基金频道(公募基金/ETF):
+    cmb_fund_list          全量基金列表(可过滤/分页)
     cmb_fund_search        基金关键词搜索(名称→代码)
     cmb_fund_nav           基金净值走势
     cmb_fund_holdings      基金资产配置与持仓
@@ -163,6 +164,24 @@ TOOLS = [
                 },
             },
             "required": ["code"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cmb_fund_list",
+        "description": (
+            "查询全量公募基金列表(约 3 万只,含场内/场外),支持按名称/代码/拼音缩写过滤与分页。"
+            "列表数据来自天天基金公开列表文件(仅用于浏览与名称→代码映射),"
+            "详情数据仍以招商银行基金频道为准(用 cmb_fund_info / cmb_fund_nav 按代码查询)。"
+            f"{_DISCLAIMER}"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "keyword": {"type": "string", "description": "可选过滤关键词(名称/代码/拼音子串),留空返回全部"},
+                "page": {"type": "integer", "minimum": 1, "default": 1, "description": "页码"},
+                "page_size": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20, "description": "每页条数"},
+            },
             "additionalProperties": False,
         },
     },
@@ -335,6 +354,13 @@ def call_tool(name, arguments):
 
     # ---- 基金频道 ----
     f = CmbFundClient()
+    if name == "cmb_fund_list":
+        return f.fund_list(
+            keyword=args.get("keyword"),
+            page=int(args.get("page") or 1),
+            size=min(int(args.get("page_size") or 20), 50),
+        )
+
     if name == "cmb_fund_search":
         return f.search(args["keyword"], limit=min(int(args.get("limit") or 20), 50))
 
