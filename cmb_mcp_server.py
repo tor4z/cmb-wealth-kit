@@ -24,7 +24,7 @@ cmb_wealth.py。启动方式(由 AI 客户端自动执行):
     cmb_companies          发行/代销机构列表
     cmb_product_documents  产品信息披露文档(说明书等,含 PDF 链接)
     基金频道(公募基金/ETF):
-    cmb_fund_info          基金基本信息
+    cmb_fund_search        基金关键词搜索(名称→代码)
     cmb_fund_nav           基金净值走势
     cmb_fund_holdings      基金资产配置与持仓
     cmb_fund_dividends     基金分红拆分记录
@@ -163,6 +163,24 @@ TOOLS = [
                 },
             },
             "required": ["code"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cmb_fund_search",
+        "description": (
+            "按关键词搜索公募基金(名称/代码/拼音缩写),返回候选基金代码、名称、类型、基金公司。"
+            "用于把基金名称转换为 6 位基金代码;搜索结果来自天天基金公开搜索接口,"
+            "详情数据仍以招商银行基金频道为准(可用 cmb_fund_info / cmb_fund_nav 按代码查询)。"
+            f"{_DISCLAIMER}"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "keyword": {"type": "string", "description": "基金名称关键词,如 沪深300、华夏、白酒"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20, "description": "最多返回条数"},
+            },
+            "required": ["keyword"],
             "additionalProperties": False,
         },
     },
@@ -317,6 +335,9 @@ def call_tool(name, arguments):
 
     # ---- 基金频道 ----
     f = CmbFundClient()
+    if name == "cmb_fund_search":
+        return f.search(args["keyword"], limit=min(int(args.get("limit") or 20), 50))
+
     if name == "cmb_fund_info":
         info = f.overview(args["fund_code"])
         if not info:

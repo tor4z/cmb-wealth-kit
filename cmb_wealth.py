@@ -15,6 +15,7 @@
     python3 cmb_wealth.py series                   # 产品系列
     python3 cmb_wealth.py companies                # 发行/代销机构
     python3 cmb_wealth.py list --json              # JSON 原始输出
+    python3 cmb_wealth.py fund search 沪深300       # 基金关键词搜索(名称→代码)
     python3 cmb_wealth.py fund all 510330          # 基金频道:华夏沪深300ETF 汇总
     python3 cmb_wealth.py fund nav 000051          # 基金净值走势
     python3 cmb_wealth.py fund holdings 510330     # 基金资产配置与持仓
@@ -387,6 +388,38 @@ class CmbFundClient:
             )
         return result
 
+    def search(self, keyword, limit=20):
+        """按关键词搜索基金(名称/代码/拼音缩写)。
+
+        搜索数据来自天天基金公开搜索接口(仅用于"名称→代码"映射),
+        详情数据仍以招商银行基金频道为准。
+        """
+        import urllib.parse
+        url = ("https://fundsuggest.eastmoney.com/FundSearch/api/FundSearchAPI.ashx"
+               "?m=1&key=" + urllib.parse.quote(keyword))
+        req = urllib.request.Request(url, headers={
+            "User-Agent": USER_AGENT,
+            "Referer": "https://fund.eastmoney.com/",
+        })
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            raw = resp.read().decode("utf-8")
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            raise CmbApiError("基金搜索接口响应异常")
+        items = []
+        for d in (data.get("Datas") or [])[:limit]:
+            base = d.get("FundBaseInfo") or {}
+            items.append({
+                "code": d.get("CODE"),
+                "name": d.get("NAME"),
+                "pinyin": d.get("JP"),
+                "category": d.get("CATEGORYDESC"),
+                "company": base.get("JJGS"),
+                "fundType": base.get("FUNDTYPE"),
+            })
+        return items
+
     def overview(self, fund_code):
         """基金基本信息(名称/类型/成立日期/投资目标等)。"""
         body = (self._get("/api/v1/fund/overview", {"fundCode": fund_code}).get("body") or [])
@@ -643,6 +676,22 @@ def _fund_client():
     return CmbFundClient()
 
 
+def cmd_fund_search(args, client=None):
+    c = _fund_client()
+    items = c.search(args.keyword, limit=args.limit)
+    if args.json:
+        print(json.dumps(items, ensure_ascii=False, indent=2))
+        return
+    print(f"搜索「{args.keyword}」: 共 {len(items)} 条(名称→代码映射来自天天基金公开搜索,详情请用 fund 子命令查询)")
+    _print_table(
+        ["基金代码", "基金名称", "类型", "基金公司"],
+        [
+            (i.get("code"), i.get("name"), i.get("category") or "-", i.get("company") or "-")
+            for i in items
+        ],
+    )
+
+
 def cmd_fund_info(args, client=None):
     c = _fund_client()
     info = c.overview(args.code)
@@ -815,6 +864,12 @@ def main(argv=None):
     def add_fund(p2):
         p2.add_argument("code", help="基金代码,如 510330(华夏沪深300ETF)、000051(联接A)")
         p2.add_argument("--json", action="store_true", help="输出原始 JSON")
+
+    p2 = fsub.add_parser("search", help="按关键词搜索基金(名称/代码/拼音)")
+    p2.add_argument("keyword")
+    p2.add_argument("--limit", type=int, default=20)
+    p2.add_argument("--json", action="store_true")
+    p2.set_defaults(func=cmd_fund_search)
 
     p2 = fsub.add_parser("info", help="基金基本信息")
     add_fund(p2)
