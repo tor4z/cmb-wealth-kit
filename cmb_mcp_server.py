@@ -16,12 +16,18 @@ cmb_wealth.py。启动方式(由 AI 客户端自动执行):
     printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}\n' | python3 cmb_mcp_server.py
 
 暴露的工具(tools):
+    理财频道:
     cmb_product_list       产品列表/关键词搜索(分页,支持个人/公司理财)
     cmb_product_detail     按产品代码查询详情
-    cmb_product_nav        按产品代码查询净值
+    cmb_product_nav        按产品代码查询业绩与收益(净值/收益率走势)
     cmb_product_series     产品系列列表
     cmb_companies          发行/代销机构列表
     cmb_product_documents  产品信息披露文档(说明书等,含 PDF 链接)
+    基金频道(公募基金/ETF):
+    cmb_fund_info          基金基本信息
+    cmb_fund_nav           基金净值走势
+    cmb_fund_holdings      基金资产配置与持仓
+    cmb_fund_dividends     基金分红拆分记录
 """
 
 import json
@@ -30,7 +36,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from cmb_wealth import CmbWealthClient, CmbApiError  # noqa: E402
+from cmb_wealth import CmbWealthClient, CmbFundClient, CmbApiError, _latest_quarter_end  # noqa: E402
 
 SERVER_NAME = "cmb-wealth"
 SERVER_VERSION = "1.0.0"
@@ -160,6 +166,72 @@ TOOLS = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "cmb_fund_info",
+        "description": (
+            "按基金代码查询公募基金/ETF 基本信息(名称、类型、成立日期、投资目标、规模、费率)。"
+            "基金代码示例:510330(华夏沪深300ETF)、000051(华夏沪深300ETF联接A)。"
+            f"{_DISCLAIMER}"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "fund_code": {"type": "string", "description": "6 位基金代码"},
+            },
+            "required": ["fund_code"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cmb_fund_nav",
+        "description": (
+            "按基金代码查询公募基金/ETF 净值走势(分页,最新在前):净值日期、单位/累计净值、涨跌幅、日收益率。"
+            f"{_DISCLAIMER}"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "fund_code": {"type": "string", "description": "6 位基金代码"},
+                "page": {"type": "integer", "minimum": 1, "default": 1, "description": "页码"},
+                "page_size": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20, "description": "每页条数"},
+            },
+            "required": ["fund_code"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cmb_fund_holdings",
+        "description": (
+            "按基金代码查询公募基金/ETF 的资产配置与持仓:资产类别占比、前十大股票持仓、前五大债券持仓。"
+            "date 为报告期日期(YYYYMMDD),不传默认使用最近一个季度末。"
+            f"{_DISCLAIMER}"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "fund_code": {"type": "string", "description": "6 位基金代码"},
+                "date": {"type": "string", "description": "报告期日期 YYYYMMDD,如 20260930;默认最近季度末"},
+            },
+            "required": ["fund_code"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cmb_fund_dividends",
+        "description": (
+            "按基金代码查询公募基金/ETF 的分红拆分记录(分红日期、每份分红金额、累计分红)。"
+            f"{_DISCLAIMER}"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "fund_code": {"type": "string", "description": "6 位基金代码"},
+                "date": {"type": "string", "description": "查询日期 YYYYMMDD,可选"},
+            },
+            "required": ["fund_code"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -242,6 +314,33 @@ def call_tool(name, arguments):
         if not d:
             raise CmbApiError("未查询到该产品的披露文档")
         return d
+
+    # ---- 基金频道 ----
+    f = CmbFundClient()
+    if name == "cmb_fund_info":
+        info = f.overview(args["fund_code"])
+        if not info:
+            raise CmbApiError("未查询到该基金,请确认基金代码")
+        return info
+
+    if name == "cmb_fund_nav":
+        return f.nav(
+            args["fund_code"],
+            page=int(args.get("page") or 1),
+            size=min(int(args.get("page_size") or 20), 50),
+        )
+
+    if name == "cmb_fund_holdings":
+        date = args.get("date") or _latest_quarter_end()
+        return {
+            "date": date,
+            "allocation": f.allocation(args["fund_code"], date),
+            "stockHoldings": f.stock_holdings(args["fund_code"], date),
+            "bondHoldings": f.bond_holdings(args["fund_code"], date),
+        }
+
+    if name == "cmb_fund_dividends":
+        return f.dividends(args["fund_code"], args.get("date"))
 
     raise CmbApiError(f"未知工具: {name}")
 

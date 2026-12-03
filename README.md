@@ -1,20 +1,27 @@
-# cmb-wealth-kit — 招商银行理财产品查询工具(CLI + MCP)
+# cmb-wealth-kit — 招商银行理财产品/基金查询工具(CLI + MCP)
 
 > ⚠️ **非官方工具,与招商银行及其子公司无任何关联。** 数据来自招商银行官网
 > 公开披露信息,仅供个人学习参考,不构成投资建议。理财非存款、产品有风险、
 > 投资须谨慎。
 
-查询招商银行官网**公开披露**的理财产品数据:产品列表/关键词搜索、产品详情、
-净值、产品系列、发行/代销机构、信息披露文档(说明书 PDF 等)。
+查询招商银行官网**公开披露**的产品数据,覆盖两大频道:
 
-- **纯 Python,零第三方依赖**(SM4 国密签名算法为内置纯 Python 实现,
-  不依赖 Chrome、不依赖任何 pip 包)
+- **理财频道**:产品列表/关键词搜索、产品详情、业绩与收益(净值/收益率走势)、
+  产品系列、发行/代销机构、信息披露文档(说明书 PDF 等)
+- **基金频道**:公募基金/ETF 基本信息、净值走势、资产配置与前十大持仓、分红拆分
+  (如华夏沪深300ETF 510330、联接基金 000051)
+
+- **纯 Python,零第三方依赖**(理财频道 SM4 国密签名为内置纯 Python 实现,
+  基金频道无需鉴权;不依赖 Chrome、不依赖任何 pip 包)
 - **CLI 直接可用**,也可以作为库导入
-- **内置 MCP 服务器**(stdio 传输),Claude Desktop / Cursor /
+- **内置 MCP 服务器**(stdio 传输,10 个工具),Claude Desktop / Cursor /
   DeepSeek Harness 等 AI 客户端可直接调用
 
-数据接口为 `https://cfweb.paas.cmbchina.com/api/**`(官网理财频道前端所用
-公开 JSON 接口,无需登录)。接口无官方文档,若前端更新导致失效,请提 Issue。
+数据接口:
+- 理财频道 `https://cfweb.paas.cmbchina.com/api/**`(官网理财频道前端所用公开 JSON 接口)
+- 基金频道 `https://fund.cmbchina.com/api/v1/**`(基金超市公开 JSON 接口)
+
+接口均无官方文档,若前端更新导致失效,请提 Issue。
 
 ## 目录结构
 
@@ -59,6 +66,23 @@ python3 cmb_wealth.py list --json                  # 任意命令加 --json 输�
 - 部分封闭式/私募产品无公开数据,返回空列表属正常
 - 朝朝宝等现金管理类产品不在理财频道产品库中,本工具暂不覆盖
 
+## 基金频道(`fund`,公募基金/ETF)
+
+招行基金超市公开接口,无鉴权。覆盖手机银行"基金"频道里的产品,
+如华夏沪深300ETF(510330)及其联接基金(000051):
+
+```bash
+python3 cmb_wealth.py fund all 510330          # 一键汇总:信息+最新净值+持仓+分红
+python3 cmb_wealth.py fund info 510330         # 基金基本信息
+python3 cmb_wealth.py fund nav 000051 --size 20   # 净值走势(最新在前)
+python3 cmb_wealth.py fund holdings 510330     # 资产配置+前十大持仓(默认最近季度末)
+python3 cmb_wealth.py fund holdings 510330 --date 20260630   # 指定报告期
+python3 cmb_wealth.py fund dividends 510330    # 分红拆分记录
+```
+
+> 注意:ETF 与联接基金是"基金"不是"理财产品",因此理财频道的
+> `search` 搜不到它们,请用 `fund` 子命令按基金代码查询。
+
 ## 作为库导入:
 
 ```python
@@ -81,6 +105,10 @@ d = c.product_detail("103198")
 | `cmb_product_series` | 产品系列列表 | main_type(01/02) |
 | `cmb_companies` | 发行/代销机构 | com_type(01/02) |
 | `cmb_product_documents` | 信息披露文档(说明书等) | code, info_type(A=说明书) |
+| `cmb_fund_info` | 基金基本信息(公募/ETF) | fund_code(如 510330) |
+| `cmb_fund_nav` | 基金净值走势 | fund_code, page, page_size |
+| `cmb_fund_holdings` | 基金资产配置与前十大持仓 | fund_code, date(默认最近季度末) |
+| `cmb_fund_dividends` | 基金分红拆分 | fund_code, date |
 
 返回 `{"ok": true, "data": {...}}` 的 JSON 文本;失败时
 `{"ok": false, "error": "..."}` 且 `isError=true`。

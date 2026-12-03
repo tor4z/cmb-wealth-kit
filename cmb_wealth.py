@@ -11,10 +11,13 @@
     python3 cmb_wealth.py list --page 2 --size 30  # 翻页
     python3 cmb_wealth.py search 招睿              # 关键词搜索
     python3 cmb_wealth.py detail 103198            # 产品详情
-    python3 cmb_wealth.py nav 620091X              # 产品净值
+    python3 cmb_wealth.py nav 620091X              # 理财业绩/收益(净值走势)
     python3 cmb_wealth.py series                   # 产品系列
     python3 cmb_wealth.py companies                # 发行/代销机构
     python3 cmb_wealth.py list --json              # JSON 原始输出
+    python3 cmb_wealth.py fund all 510330          # 基金频道:华夏沪深300ETF 汇总
+    python3 cmb_wealth.py fund nav 000051          # 基金净值走势
+    python3 cmb_wealth.py fund holdings 510330     # 基金资产配置与持仓
 
 也可以作为库导入:
     from cmb_wealth import CmbWealthClient
@@ -320,8 +323,155 @@ class CmbWealthClient:
 
 
 # ---------------------------------------------------------------------------
-# 输出格式化
+# 基金频道(公募基金/ETF,含华夏沪深300ETF 等)
+# 数据来源:招商银行基金超市 https://fund.cmbchina.com/api/v1/**(公开接口,无需鉴权)
 # ---------------------------------------------------------------------------
+
+FUND_BASE_URL = "https://fund.cmbchina.com"
+
+
+def _latest_quarter_end(today=None):
+    """返回最近一个已结束的季度末日(YYYYMMDD),用于持仓/资产配置的默认查询日期。"""
+    import datetime
+    today = today or datetime.date.today()
+    y, m = today.year, today.month
+    if m <= 3:
+        return "%04d0331" % (y - 1)
+    if m <= 6:
+        return "%04d0331" % y
+    if m <= 9:
+        return "%04d0630" % y
+    return "%04d0930" % y
+
+
+class CmbFundClient:
+    """招商银行基金频道公开接口客户端(无签名,直接 HTTP)。"""
+
+    def __init__(self, timeout=20):
+        self.timeout = timeout
+
+    def _get(self, path, params=None):
+        import urllib.parse
+        url = FUND_BASE_URL + path
+        if params:
+            url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+        req = urllib.request.Request(url, headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json, text/plain, */*",
+        })
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            raw = resp.read().decode("utf-8")
+        try:
+            result = json.loads(raw)
+        except json.JSONDecodeError:
+            raise CmbApiError(f"基金接口响应不是 JSON: {raw[:200]}")
+        if result.get("returnCode") != "SUC0000":
+            raise CmbApiError(
+                f"基金接口返回错误: {result.get('returnCode')} {result.get('errorMsg') or ''}".strip()
+            )
+        return result
+
+    def _post(self, path, body):
+        req = urllib.request.Request(
+            FUND_BASE_URL + path,
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            raw = resp.read().decode("utf-8")
+        result = json.loads(raw)
+        if result.get("returnCode") != "SUC0000":
+            raise CmbApiError(
+                f"基金接口返回错误: {result.get('returnCode')} {result.get('errorMsg') or ''}".strip()
+            )
+        return result
+
+    def overview(self, fund_code):
+        """基金基本信息(名称/类型/成立日期/投资目标等)。"""
+        body = (self._get("/api/v1/fund/overview", {"fundCode": fund_code}).get("body") or [])
+        return body[0] if body else {}
+
+    def nav(self, fund_code, page=1, size=20):
+        """净值走势(分页,最新在前):净值日期/单位净值/累计净值/涨跌幅/日收益率。"""
+        body = (self._post(
+            "/api/v1/fund/nv/list-paged",
+            {"fundCode": fund_code, "pageIndex": page, "pageSize": size},
+        ).get("body") or {})
+        items = [
+            {
+                "date": r.get("navDat"),          # 净值日期
+                "unitNav": r.get("navVal"),        # 单位净值
+                "accNav": r.get("navCum"),         # 累计净值
+                "navPct": r.get("navPct"),         # 涨跌幅(%)
+                "navChg": r.get("navChg"),         # 涨跌额
+                "dayYield": r.get("dayYld"),       # 日收益率(%)
+            }
+            for r in (body.get("fundValueList") or [])
+        ]
+        return {"fundCode": fund_code, "nameAbbr": body.get("nameAbbr"), "items": items}
+
+    def dividends(self, fund_code, date=None):
+        """分红拆分记录。date 为 YYYYMMDD,可省略。"""
+        body = (self._get(
+            "/api/v1/fund/dividend-split",
+            {"fundCode": fund_code, "date": date or _latest_quarter_end()},
+        ).get("body") or {})
+        return body.get("fd2PnrDbZ1s") or []
+
+    def stock_holdings(self, fund_code, date=None):
+        """前十大股票持仓(需报告期日期)。"""
+        date = date or _latest_quarter_end()
+        body = self._get("/api/v1/fund/stock", {"code": fund_code, "date": date}).get("body") or []
+        return [{
+            "name": r.get("name"),
+            "ratioInNV": r.get("ratioInNV"),       # 占净值比例(%)
+            "marketValue": r.get("marketValue"),   # 持仓市值(万元)
+            "reportDate": (r.get("reportDate") or "")[:10],
+        } for r in body]
+
+    def bond_holdings(self, fund_code, date=None):
+        """前五大债券持仓。"""
+        date = date or _latest_quarter_end()
+        body = self._get("/api/v1/fund/bond", {"code": fund_code, "date": date}).get("body") or []
+        return body
+
+    def allocation(self, fund_code, date=None, alloc_type="Asset"):
+        """资产配置(type=Asset 资产类别 / Industry 行业配置)。"""
+        date = date or _latest_quarter_end()
+        body = (self._get(
+            "/api/v1/fund/pie", {"code": fund_code, "date": date, "type": alloc_type}
+        ).get("body") or [])
+        return [{
+            "name": r.get("ratioName"),
+            "ratioInNV": r.get("ratioInNV"),
+            "marketValue": r.get("marketValue"),
+            "reportDate": (r.get("reportDate") or "")[:10],
+        } for r in body]
+
+    def detail(self, fund_code, date=None):
+        """一键汇总:基本信息 + 最新净值 + 资产配置/持仓 + 分红拆分。"""
+        date = date or _latest_quarter_end()
+        info = self.overview(fund_code)
+        nav = self.nav(fund_code, page=1, size=5)
+        latest = nav["items"][0] if nav["items"] else None
+        alloc = self.allocation(fund_code, date)
+        stocks = self.stock_holdings(fund_code, date)
+        bonds = self.bond_holdings(fund_code, date)
+        divs = self.dividends(fund_code, date)
+        return {
+            "info": info,
+            "latestNav": latest,
+            "navTotal": None,  # 分页总数接口未返回,可调用 nav 获取更多
+            "allocation": alloc,
+            "stockHoldings": stocks,
+            "bondHoldings": bonds,
+            "dividends": divs[:5],
+            "queryDate": date,
+        }
+
+
+
 
 def _disp_width(s: str) -> int:
     """按终端显示宽度计算(中文等全角字符按 2 列)。"""
@@ -489,6 +639,110 @@ def cmd_companies(args, client):
     )
 
 
+def _fund_client():
+    return CmbFundClient()
+
+
+def cmd_fund_info(args, client=None):
+    c = _fund_client()
+    info = c.overview(args.code)
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+        return
+    if not info:
+        print("未查询到该基金,请确认基金代码。")
+        return
+    for key, label in [
+        ("fundCode", "基金代码"), ("name", "基金全称"), ("nameAbbr", "基金简称"),
+        ("fundType", "基金类型"), ("establishDate", "成立日期"),
+        ("investTarget", "投资目标"), ("fundScale", "基金规模"), ("trusteeFee", "托管费率%"),
+    ]:
+        v = info.get(key)
+        if v not in (None, ""):
+            print(f"{_pad(label, 12)}: {v}")
+
+
+def cmd_fund_nav(args, client=None):
+    c = _fund_client()
+    r = c.nav(args.code, page=args.page, size=args.size)
+    if args.json:
+        print(json.dumps(r, ensure_ascii=False, indent=2))
+        return
+    print(f"{args.code} {r.get('nameAbbr') or ''} 净值走势(第 {args.page} 页):")
+    _print_table(
+        ["净值日期", "单位净值", "累计净值", "涨跌幅%", "日收益率%"],
+        [
+            (i.get("date"), i.get("unitNav"), i.get("accNav"), i.get("navPct"), i.get("dayYield"))
+            for i in r["items"]
+        ],
+    )
+
+
+def cmd_fund_holdings(args, client=None):
+    c = _fund_client()
+    date = args.date or _latest_quarter_end()
+    alloc = c.allocation(args.code, date)
+    stocks = c.stock_holdings(args.code, date)
+    bonds = c.bond_holdings(args.code, date)
+    if args.json:
+        print(json.dumps({"date": date, "allocation": alloc, "stocks": stocks, "bonds": bonds},
+                         ensure_ascii=False, indent=2))
+        return
+    print(f"{args.code} 资产配置与持仓(报告期 {date}):")
+    if alloc:
+        _print_table(["资产类别", "占净值比例%", "市值(元)", "报告期"], [
+            (a.get("name"), a.get("ratioInNV"), a.get("marketValue"), a.get("reportDate")) for a in alloc
+        ])
+    if stocks:
+        _print_table(["股票", "占净值比例%", "市值(万元)", "报告期"], [
+            (s.get("name"), s.get("ratioInNV"), s.get("marketValue"), s.get("reportDate")) for s in stocks
+        ])
+    if bonds:
+        _print_table(["债券", "占净值比例%", "市值(万元)"], [
+            (b.get("name"), b.get("ratioInNV"), b.get("marketValue")) for b in bonds
+        ])
+    if not (alloc or stocks or bonds):
+        print("该基金无公开持仓数据(或报告期内无数据)。")
+
+
+def cmd_fund_dividends(args, client=None):
+    c = _fund_client()
+    items = c.dividends(args.code, args.date)
+    if args.json:
+        print(json.dumps(items, ensure_ascii=False, indent=2))
+        return
+    print(f"{args.code} 分红拆分记录:")
+    _print_table(
+        ["日期", "分红金额(每份)", "累计分红(每份)"],
+        [(d.get("ZREFDAT"), d.get("ZRHTAMT"), d.get("ZRHTCUM")) for d in items],
+    )
+
+
+def cmd_fund_all(args, client=None):
+    c = _fund_client()
+    r = c.detail(args.code, args.date)
+    if args.json:
+        print(json.dumps(r, ensure_ascii=False, indent=2))
+        return
+    info = r["info"]
+    if not info:
+        print("未查询到该基金,请确认基金代码。")
+        return
+    print(f"{info.get('nameAbbr') or info.get('name')} ({info.get('fundCode')})")
+    if r["latestNav"]:
+        n = r["latestNav"]
+        print(f"最新净值({n.get('date')}): 单位 {n.get('unitNav')} | 累计 {n.get('accNav')} | 涨跌 {n.get('navPct')}% | 日收益 {n.get('dayYield')}%")
+    if r["allocation"]:
+        print("资产配置: " + ", ".join(
+            f"{a.get('name')} {a.get('ratioInNV')}%" for a in r["allocation"]))
+    if r["stockHoldings"]:
+        print("十大持仓: " + ", ".join(
+            f"{s.get('name')} {s.get('ratioInNV')}%" for s in r["stockHoldings"][:10]))
+    if r["dividends"]:
+        print("最近分红: " + ", ".join(
+            f"{d.get('ZREFDAT')} 每份{d.get('ZRHTAMT')}" for d in r["dividends"]))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="cmb_wealth",
@@ -554,8 +808,41 @@ def main(argv=None):
     add_common(p)
     p.set_defaults(func=cmd_companies)
 
+    # ---- 基金频道(公募基金/ETF) ----
+    p = sub.add_parser("fund", help="基金频道(公募基金/ETF),子命令: info/nav/holdings/dividends/all")
+    fsub = p.add_subparsers(dest="fund_cmd", required=True)
+
+    def add_fund(p2):
+        p2.add_argument("code", help="基金代码,如 510330(华夏沪深300ETF)、000051(联接A)")
+        p2.add_argument("--json", action="store_true", help="输出原始 JSON")
+
+    p2 = fsub.add_parser("info", help="基金基本信息")
+    add_fund(p2)
+    p2.set_defaults(func=cmd_fund_info)
+
+    p2 = fsub.add_parser("nav", help="基金净值走势")
+    add_fund(p2)
+    p2.add_argument("--page", type=int, default=1)
+    p2.add_argument("--size", type=int, default=20)
+    p2.set_defaults(func=cmd_fund_nav)
+
+    p2 = fsub.add_parser("holdings", help="资产配置与持仓(默认最近季度末)")
+    add_fund(p2)
+    p2.add_argument("--date", help="报告期日期 YYYYMMDD,默认最近季度末")
+    p2.set_defaults(func=cmd_fund_holdings)
+
+    p2 = fsub.add_parser("dividends", help="分红拆分记录")
+    add_fund(p2)
+    p2.add_argument("--date", help="查询日期 YYYYMMDD")
+    p2.set_defaults(func=cmd_fund_dividends)
+
+    p2 = fsub.add_parser("all", help="一键汇总(信息+最新净值+持仓+分红)")
+    add_fund(p2)
+    p2.add_argument("--date", help="报告期日期 YYYYMMDD")
+    p2.set_defaults(func=cmd_fund_all)
+
     args = parser.parse_args(argv)
-    client = CmbWealthClient(channel=args.channel)
+    client = CmbWealthClient(channel=getattr(args, "channel", "personal"))
     try:
         args.func(args, client)
     except CmbApiError as e:
